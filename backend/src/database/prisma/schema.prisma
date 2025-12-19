@@ -1,0 +1,1027 @@
+generator client {
+  provider = "prisma-client"
+  output   = "./generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+  DEACTIVATED
+}
+
+// ==================== RBAC (Role-Based Access Control) ====================
+
+model Role {
+  id          String  @id @default(uuid())
+  name        String  @unique // ADMIN, AGENCY, AGENT, LANDLORD, TENANT, BUYER, INDIVIDUAL
+  slug        String  @unique // admin, agency, agent, landlord, tenant, buyer, individual
+  description String?
+
+  // Role hierarchy (optional)
+  priority Int @default(0) // Higher number = higher priority
+
+  // Relationships
+  permissions RolePermission[]
+  users       User[]
+
+  // System roles cannot be deleted
+  isSystem Boolean @default(false)
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([slug])
+  @@index([isActive])
+}
+
+model Permission {
+  id          String  @id @default(uuid())
+  name        String  @unique // e.g., "Create Property", "Edit User", "View Reports"
+  slug        String  @unique // e.g., "properties.create", "users.edit", "reports.view"
+  description String?
+
+  // Permission grouping
+  resource String // e.g., "properties", "users", "payments", "listings"
+  action   String // e.g., "create", "read", "update", "delete", "approve"
+
+  // Relationships
+  roles RolePermission[]
+
+  // System permissions cannot be deleted
+  isSystem Boolean @default(false)
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([resource, action])
+  @@index([resource])
+  @@index([slug])
+  @@index([isActive])
+}
+
+model RolePermission {
+  id String @id @default(uuid())
+
+  roleId String
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  permissionId String
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  // Optional: Grant/Deny (default is Grant)
+  granted Boolean @default(true)
+
+  createdAt DateTime @default(now())
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@index([permissionId])
+}
+
+model User {
+  id          String  @id @default(uuid())
+  email       String  @unique
+  phoneNumber String  @unique // Ghana format: +233XXXXXXXXX
+  password    String
+  firstName   String
+  lastName    String
+  otherNames  String?
+
+  // Role relationship (replaces enum)
+  roleId String
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  status UserStatus @default(PENDING_VERIFICATION)
+  avatar String?
+
+  // Ghana-specific fields
+  ghanaCardNumber String? @unique // National ID
+  tinNumber       String? // Tax Identification Number
+  digitalAddress  String? // Ghana Post GPS address (e.g., GD-123-4567)
+
+  // Verification
+  emailVerified Boolean @default(false)
+  phoneVerified Boolean @default(false)
+  idVerified    Boolean @default(false)
+
+  // Relationships
+  agencyId String?
+  agency   Agency? @relation(fields: [agencyId], references: [id])
+
+  ownedProperties     Property[]           @relation("PropertyOwner")
+  managedProperties   Property[]           @relation("PropertyManager")
+  listings            Listing[]
+  inquiries           Inquiry[]
+  maintenanceRequests MaintenanceRequest[]
+  viewings            Viewing[]
+  applications        Application[]
+  leases              Lease[]              @relation("TenantLeases")
+  landlordLeases      Lease[]              @relation("LandlordLeases")
+  payments            Payment[]
+  reviews             Review[]             @relation("ReviewAuthor")
+  receivedReviews     Review[]             @relation("ReviewTarget")
+  notifications       Notification[]
+  savedProperties     SavedProperty[]
+  activityLogs        ActivityLog[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  lastLogin DateTime?
+
+  @@index([email])
+  @@index([phoneNumber])
+  @@index([roleId])
+  @@index([agencyId])
+}
+
+model Agency {
+  id                 String  @id @default(uuid())
+  name               String
+  registrationNumber String  @unique // Ghana company registration
+  email              String  @unique
+  phoneNumber        String
+  logo               String?
+  website            String?
+  description        String?
+
+  // Location
+  region          String // Ghana regions
+  district        String
+  town            String
+  digitalAddress  String?
+  physicalAddress String
+
+  // Verification
+  verified      Boolean   @default(false)
+  licenseNumber String? // Real Estate Agency License
+  licenseExpiry DateTime?
+
+  // Financial
+  commissionRate Float @default(10.0) // Percentage
+
+  // Relationships
+  agents     User[]
+  properties Property[]
+  listings   Listing[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([region])
+  @@index([district])
+}
+
+// ==================== PROPERTY MANAGEMENT ====================
+
+enum PropertyType {
+  RESIDENTIAL
+  COMMERCIAL
+  INDUSTRIAL
+  AGRICULTURAL
+  LAND
+  MIXED_USE
+}
+
+enum PropertySubType {
+  // Residential
+  SINGLE_FAMILY
+  APARTMENT
+  CHAMBER_AND_HALL
+  SELF_CONTAIN
+  BOYS_QUARTERS
+  COMPOUND_HOUSE
+  STOREY_BUILDING
+  VILLA
+  TOWNHOUSE
+
+  // Commercial
+  OFFICE_SPACE
+  SHOP
+  WAREHOUSE
+  SHOPPING_MALL
+  CONTAINER
+  KIOSK
+
+  // Land
+  RESIDENTIAL_LAND
+  COMMERCIAL_LAND
+  AGRICULTURAL_LAND
+  INDUSTRIAL_LAND
+}
+
+enum PropertyStatus {
+  DRAFT
+  ACTIVE
+  RENTED
+  SOLD
+  UNDER_CONTRACT
+  INACTIVE
+  SUSPENDED
+}
+
+enum LandTitleType {
+  LEASE
+  FREEHOLD
+  CUSTOMARY
+  ALLODIAL
+  STOOL_LAND
+  FAMILY_LAND
+  GOVERNMENT_LAND
+}
+
+model Property {
+  id String @id @default(uuid())
+
+  // Basic Information
+  title        String
+  description  String
+  propertyType PropertyType
+  subType      PropertySubType
+  status       PropertyStatus  @default(DRAFT)
+
+  // Owner & Management
+  ownerId   String
+  owner     User    @relation("PropertyOwner", fields: [ownerId], references: [id])
+  managerId String?
+  manager   User?   @relation("PropertyManager", fields: [managerId], references: [id])
+  agencyId  String?
+  agency    Agency? @relation(fields: [agencyId], references: [id])
+
+  // Location (Ghana-specific)
+  region         String // e.g., Greater Accra, Ashanti
+  district       String // e.g., Accra Metropolitan, Kumasi Metropolitan
+  town           String // e.g., Osu, Labone, Cantonments
+  area           String? // Specific area/neighborhood
+  digitalAddress String? // Ghana Post GPS
+  landmark       String?
+  latitude       Float?
+  longitude      Float?
+
+  // Property Details
+  bedrooms     Int?
+  bathrooms    Int?
+  halfBaths    Int?
+  livingRooms  Int?
+  kitchens     Int?
+  plotSize     Float? // in acres or square meters
+  buildingSize Float? // square meters
+  floors       Int?
+  yearBuilt    Int?
+
+  // Land Information (for land properties)
+  landTitleType    LandTitleType?
+  surveyPlanNumber String?
+  landCertNumber   String?
+  sitePlanApproved Boolean        @default(false)
+  buildingPermit   Boolean        @default(false)
+
+  // Amenities & Features
+  furnished        Boolean  @default(false)
+  parking          Int      @default(0)
+  securityFeatures String[] // Array of features
+  waterSource      String[] // e.g., Pipe-borne, Borehole, Well
+  electricityType  String? // ECG, Solar, Generator
+
+  // Media
+  images         String[]
+  videos         String[]
+  documents      String[] // Land documents, etc.
+  virtualTourUrl String?
+
+  // Relationships
+  amenities       PropertyAmenity[]
+  listings        Listing[]
+  viewings        Viewing[]
+  applications    Application[]
+  leases          Lease[]
+  maintenanceReqs MaintenanceRequest[]
+  utilities       Utility[]
+  inspections     Inspection[]
+  savedBy         SavedProperty[]
+
+  // Metadata
+  featured Boolean @default(false)
+  verified Boolean @default(false)
+  views    Int     @default(0)
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  publishedAt DateTime?
+
+  @@index([ownerId])
+  @@index([managerId])
+  @@index([agencyId])
+  @@index([region])
+  @@index([district])
+  @@index([town])
+  @@index([propertyType])
+  @@index([status])
+  @@index([featured])
+}
+
+model PropertyAmenity {
+  id         String   @id @default(uuid())
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  amenityId String
+  amenity   Amenity @relation(fields: [amenityId], references: [id])
+
+  @@unique([propertyId, amenityId])
+  @@index([propertyId])
+}
+
+model Amenity {
+  id         String            @id @default(uuid())
+  name       String            @unique
+  category   String // e.g., Security, Utilities, Facilities
+  icon       String?
+  properties PropertyAmenity[]
+
+  createdAt DateTime @default(now())
+}
+
+// ==================== LISTING MANAGEMENT ====================
+
+enum ListingType {
+  RENT
+  SALE
+  LEASE
+  SHORT_TERM
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  PENDING
+  EXPIRED
+  CLOSED
+  SUSPENDED
+}
+
+enum RentPaymentPeriod {
+  MONTHLY
+  QUARTERLY
+  BIANNUALLY
+  ANNUALLY
+  ADVANCE_TWO_YEARS // Common in Ghana
+}
+
+model Listing {
+  id String @id @default(uuid())
+
+  // Basic Info
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  listingType ListingType
+  status      ListingStatus @default(DRAFT)
+
+  // Pricing (in GHS - Ghana Cedis)
+  price    Float // Sale price or monthly rent
+  currency String @default("GHS")
+
+  // Rent-specific
+  rentPeriod      RentPaymentPeriod?
+  securityDeposit Float? // Usually 1-2 months
+  advancePayment  Int? // Months of advance (common: 1-2 years)
+  agentFee        Float?
+  legalFees       Float?
+
+  // Listing Details
+  title         String
+  description   String
+  availableFrom DateTime?
+  minimumStay   Int? // In months
+
+  // Owner/Agent
+  listedById String
+  listedBy   User    @relation(fields: [listedById], references: [id])
+  agencyId   String?
+  agency     Agency? @relation(fields: [agencyId], references: [id])
+
+  // Engagement
+  views     Int       @default(0)
+  inquiries Inquiry[]
+
+  // Promotion
+  featured        Boolean   @default(false)
+  promoted        Boolean   @default(false)
+  promotionExpiry DateTime?
+
+  // Metadata
+  expiresAt   DateTime?
+  publishedAt DateTime?
+  closedAt    DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  region    String?
+  district  String?
+  town      String?
+
+  @@index([propertyId])
+  @@index([listedById])
+  @@index([listingType])
+  @@index([status])
+  @@index([featured])
+  @@index([region, district, town]) // Composite index for location searches
+}
+
+// ==================== INQUIRY & VIEWING ====================
+
+enum InquiryStatus {
+  NEW
+  IN_PROGRESS
+  RESPONDED
+  CONVERTED
+  CLOSED
+}
+
+model Inquiry {
+  id String @id @default(uuid())
+
+  listingId String
+  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  subject     String?
+  message     String
+  phoneNumber String?
+  email       String?
+
+  status      InquiryStatus @default(NEW)
+  response    String?
+  respondedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([listingId])
+  @@index([userId])
+  @@index([status])
+}
+
+enum ViewingStatus {
+  SCHEDULED
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+model Viewing {
+  id String @id @default(uuid())
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  requestedById String
+  requestedBy   User   @relation(fields: [requestedById], references: [id])
+
+  scheduledDate DateTime
+  scheduledTime String // e.g., "10:00 AM"
+  duration      Int      @default(30) // minutes
+
+  status   ViewingStatus @default(SCHEDULED)
+  notes    String?
+  feedback String?
+
+  confirmedAt        DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([propertyId])
+  @@index([requestedById])
+  @@index([scheduledDate])
+  @@index([status])
+}
+
+// ==================== APPLICATION & LEASE ====================
+
+enum ApplicationStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+model Application {
+  id String @id @default(uuid())
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  applicantId String
+  applicant   User   @relation(fields: [applicantId], references: [id])
+
+  status ApplicationStatus @default(SUBMITTED)
+
+  // Application Details
+  moveInDate    DateTime
+  occupation    String?
+  employer      String?
+  monthlyIncome Float?
+
+  // References
+  references Json // Array of reference objects
+
+  // Documents
+  idDocument       String?
+  proofOfIncome    String?
+  bankStatement    String?
+  referenceLetters String[]
+
+  // Decision
+  reviewNotes     String?
+  rejectionReason String?
+  approvedAt      DateTime?
+  rejectedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([propertyId])
+  @@index([applicantId])
+  @@index([status])
+}
+
+enum LeaseStatus {
+  DRAFT
+  ACTIVE
+  EXPIRED
+  TERMINATED
+  RENEWED
+}
+
+model Lease {
+  id          String @id @default(uuid())
+  leaseNumber String @unique // e.g., LSE-2024-001
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id])
+
+  landlordId String
+  landlord   User   @relation("LandlordLeases", fields: [landlordId], references: [id])
+
+  tenantId String
+  tenant   User   @relation("TenantLeases", fields: [tenantId], references: [id])
+
+  status LeaseStatus @default(DRAFT)
+
+  // Lease Terms
+  startDate       DateTime
+  endDate         DateTime
+  monthlyRent     Float
+  securityDeposit Float
+  advanceMonths   Int // Advance payment in months
+
+  // Payment Terms
+  rentDueDay  Int    @default(1) // Day of month
+  lateFee     Float?
+  lateFeeDays Int    @default(7)
+
+  // Terms & Conditions
+  terms          String
+  specialClauses String?
+
+  // Documents
+  leaseDocument    String?
+  signedByTenant   Boolean   @default(false)
+  signedByLandlord Boolean   @default(false)
+  tenantSignDate   DateTime?
+  landlordSignDate DateTime?
+
+  // Relationships
+  payments        Payment[]
+  maintenanceReqs MaintenanceRequest[]
+
+  // Renewal
+  renewalNotified Boolean @default(false)
+  renewedLeaseId  String? @unique
+  previousLeaseId String? @unique
+
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  activatedAt       DateTime?
+  terminatedAt      DateTime?
+  terminationReason String?
+
+  @@index([propertyId])
+  @@index([landlordId])
+  @@index([tenantId])
+  @@index([status])
+  @@index([startDate])
+  @@index([endDate])
+}
+
+// ==================== PAYMENT MANAGEMENT ====================
+
+enum PaymentType {
+  RENT
+  SECURITY_DEPOSIT
+  ADVANCE_PAYMENT
+  AGENT_FEE
+  LEGAL_FEE
+  MAINTENANCE
+  UTILITY
+  LATE_FEE
+  OTHER
+}
+
+enum PaymentMethod {
+  MOBILE_MONEY // MTN, Vodafone, AirtelTigo
+  BANK_TRANSFER
+  CASH
+  CHEQUE
+  CARD
+  PAYSTACK
+  FLUTTERWAVE
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+model Payment {
+  id              String @id @default(uuid())
+  referenceNumber String @unique
+
+  // Payer & Payee
+  payerId String
+  payer   User   @relation(fields: [payerId], references: [id])
+
+  leaseId String?
+  lease   Lease?  @relation(fields: [leaseId], references: [id])
+
+  // Payment Details
+  amount        Float
+  currency      String        @default("GHS")
+  paymentType   PaymentType
+  paymentMethod PaymentMethod
+  status        PaymentStatus @default(PENDING)
+
+  // Mobile Money specific (Ghana)
+  mobileMoneyNumber  String?
+  mobileMoneyNetwork String? // MTN, Vodafone, AirtelTigo
+
+  // Transaction Details
+  transactionId String? // External transaction ID
+  description   String?
+  notes         String?
+
+  // Dates
+  dueDate     DateTime?
+  paidAt      DateTime?
+  processedAt DateTime?
+
+  // Receipt
+  receiptUrl    String?
+  receiptNumber String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([payerId])
+  @@index([leaseId])
+  @@index([status])
+  @@index([paymentType])
+  @@index([dueDate])
+}
+
+// ==================== MAINTENANCE & UTILITIES ====================
+
+enum MaintenanceStatus {
+  REPORTED
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MaintenancePriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model MaintenanceRequest {
+  id           String @id @default(uuid())
+  ticketNumber String @unique
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  leaseId String?
+  lease   Lease?  @relation(fields: [leaseId], references: [id])
+
+  reportedById String
+  reportedBy   User   @relation(fields: [reportedById], references: [id])
+
+  title       String
+  description String
+  category    String // Plumbing, Electrical, etc.
+  priority    MaintenancePriority @default(MEDIUM)
+  status      MaintenanceStatus   @default(REPORTED)
+
+  // Assignment
+  assignedTo String?
+  assignedAt DateTime?
+
+  // Media
+  images String[]
+
+  // Resolution
+  resolutionNotes String?
+  cost            Float?
+
+  // Dates
+  reportedAt  DateTime  @default(now())
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([propertyId])
+  @@index([leaseId])
+  @@index([reportedById])
+  @@index([status])
+  @@index([priority])
+}
+
+model Utility {
+  id String @id @default(uuid())
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  utilityType   String // Electricity, Water, Gas, Internet
+  provider      String // ECG, Ghana Water, etc.
+  accountNumber String?
+  meterNumber   String?
+
+  currentReading Float?
+  lastReading    Float?
+  readingDate    DateTime?
+
+  billingAmount Float?
+  billDueDate   DateTime?
+  billPaid      Boolean   @default(false)
+
+  notes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([propertyId])
+  @@index([utilityType])
+}
+
+// ==================== INSPECTION ====================
+
+enum InspectionType {
+  MOVE_IN
+  MOVE_OUT
+  PERIODIC
+  MAINTENANCE
+  EMERGENCY
+}
+
+model Inspection {
+  id String @id @default(uuid())
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  inspectionType InspectionType
+  inspectorName  String
+  inspectorPhone String?
+
+  scheduledDate DateTime
+  completedDate DateTime?
+
+  checklist       Json // Inspection checklist
+  findings        String?
+  recommendations String?
+
+  photos String[]
+  report String? // PDF report URL
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([propertyId])
+  @@index([inspectionType])
+  @@index([scheduledDate])
+}
+
+// ==================== REVIEWS & RATINGS ====================
+
+model Review {
+  id String @id @default(uuid())
+
+  authorId String
+  author   User   @relation("ReviewAuthor", fields: [authorId], references: [id])
+
+  targetId String
+  target   User   @relation("ReviewTarget", fields: [targetId], references: [id])
+
+  rating  Float // 1-5
+  title   String?
+  comment String
+
+  // What is being reviewed
+  reviewType String // LANDLORD, TENANT, AGENT, PROPERTY
+  propertyId String?
+
+  verified Boolean @default(false) // Verified actual tenant/landlord
+
+  response    String? // Response from target
+  respondedAt DateTime?
+
+  helpful  Int     @default(0)
+  reported Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([authorId])
+  @@index([targetId])
+  @@index([reviewType])
+}
+
+// ==================== NOTIFICATIONS & ACTIVITY ====================
+
+enum NotificationType {
+  NEW_INQUIRY
+  VIEWING_REQUEST
+  VIEWING_CONFIRMED
+  APPLICATION_RECEIVED
+  APPLICATION_APPROVED
+  PAYMENT_DUE
+  PAYMENT_RECEIVED
+  MAINTENANCE_REQUEST
+  LEASE_EXPIRING
+  NEW_MESSAGE
+  PROPERTY_UPDATE
+  SYSTEM
+}
+
+model Notification {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type    NotificationType
+  title   String
+  message String
+
+  // Related entities
+  propertyId String?
+  leaseId    String?
+  paymentId  String?
+
+  read   Boolean   @default(false)
+  readAt DateTime?
+
+  // Action link
+  actionUrl String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([read])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model ActivityLog {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  action   String // e.g., "created_property", "updated_listing"
+  entity   String // e.g., "Property", "Listing"
+  entityId String
+
+  details   Json?
+  ipAddress String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([entity])
+  @@index([createdAt])
+}
+
+// ==================== SAVED & SEARCH ====================
+
+model SavedProperty {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  notes String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, propertyId])
+  @@index([userId])
+  @@index([propertyId])
+}
+
+model SavedSearch {
+  id String @id @default(uuid())
+
+  userId String
+  name   String
+
+  // Search parameters stored as JSON
+  filters Json
+
+  // Notifications
+  alertEnabled   Boolean @default(false)
+  alertFrequency String? // INSTANT, DAILY, WEEKLY
+
+  lastAlertSent DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+// ==================== SYSTEM CONFIGURATION ====================
+
+model SystemConfig {
+  id          String  @id @default(uuid())
+  key         String  @unique
+  value       String
+  description String?
+
+  updatedAt DateTime @updatedAt
+}
+
+model Region {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  code      String     @unique
+  districts District[]
+
+  active Boolean @default(true)
+}
+
+model District {
+  id   String @id @default(uuid())
+  name String
+  code String
+
+  regionId String
+  region   Region @relation(fields: [regionId], references: [id])
+
+  towns Town[]
+
+  active Boolean @default(true)
+
+  @@unique([regionId, name])
+}
+
+model Town {
+  id   String @id @default(uuid())
+  name String
+
+  districtId String
+  district   District @relation(fields: [districtId], references: [id])
+
+  active Boolean @default(true)
+
+  @@unique([districtId, name])
+}

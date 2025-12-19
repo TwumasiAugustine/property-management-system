@@ -1,0 +1,9 @@
+.github
+.vscode
+.env.*
+.env.example
+.env.local
+.env
+.env.development.local
+dist
+build
